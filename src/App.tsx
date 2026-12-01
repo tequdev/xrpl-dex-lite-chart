@@ -72,8 +72,9 @@ const getAssetName = (AssetName: any, Asset: any) => {
   return 'XRP'
 }
 
+const toTime = (item: MarketData) => Math.floor(new Date(item.timestamp).getTime() / 1000) as UTCTimestamp
+
 function App() {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [pools, setPools] = useState<PoolData[]>([])
   const [loading, setLoading] = useState<boolean>(false)
   const [selectedPool, setSelectedPool] = useState<number>(0)
@@ -126,71 +127,65 @@ function App() {
   }, [pools, selectPairFromPool, selectedPool])
 
   useEffect(() => {
+    // Changing pool and interval together fires two fetch rounds; drop the superseded one.
+    let stale = false
     const fetchChartData = async () => {
       if (!pair) return
       const { base, counter } = pair
       setLoading(true)
-      const baseUrl = 'https://xrpldata.inftf.org'
-      const responseAMM = await fetch(`${baseUrl}/v1/iou/market_data/${base}/${counter}?interval=${interval}&limit=321&descending=true&only_amm=true`);
-      const responseCLOB = await fetch(`${baseUrl}/v1/iou/market_data/${base}/${counter}?interval=${interval}&limit=321&descending=true&exclude_amm=true`);
-      const responseALL = await fetch(`${baseUrl}/v1/iou/market_data/${base}/${counter}?interval=${interval}&limit=321&descending=true`);
-
-      const ammjson = (await responseAMM.json()).reverse();
-      const clobjson = (await responseCLOB.json()).reverse();
-      const alljson = (await responseALL.json()).reverse();
-      setLoading(false)
-      if (clobjson.length === 0) {
-        alert('No data found')
-        return
+      try {
+        const url = `https://xrpldata.inftf.org/v1/iou/market_data/${base}/${counter}?interval=${interval}&limit=321&descending=true`
+        const fetchMarketData = async (query: string) => {
+          const response = await fetch(url + query)
+          if (!response.ok) throw new Error(`market_data responded ${response.status}`)
+          return (await response.json() as MarketData[]).reverse()
+        }
+        // The API returns [] for a series with no trades in the window, and the
+        // series can differ in length, so AMM or CLOB alone may be empty or shorter.
+        const [ammjson, clobjson, alljson] = await Promise.all([
+          fetchMarketData('&only_amm=true'),
+          fetchMarketData('&exclude_amm=true'),
+          fetchMarketData(''),
+        ])
+        if (stale) return
+        if (alljson.length === 0) alert('No data found')
+        setAmmData(ammjson)
+        setClobData(clobjson)
+        setAllData(alljson)
+      } catch (e) {
+        console.error(e)
+        if (stale) return
+        // Clear so the previous pair's chart is not redrawn under the new selection.
+        setAmmData([])
+        setClobData([])
+        setAllData([])
+        alert('Failed to fetch chart data')
+      } finally {
+        if (!stale) setLoading(false)
       }
-      setAmmData(ammjson)
-      setClobData(clobjson)
-      setAllData(alljson)
     }
     fetchChartData()
+    return () => { stale = true }
   }, [pair, interval])
 
   useEffect(() => {
-    if (!ammData.length || !clobData.length || !chartContainerRef.current) return
+    if (!allData.length || !chartContainerRef.current) return
 
-    const ohlc = ammData.map((item) => {
-      const timeSeconds = Math.floor(new Date(item.timestamp).getTime() / 1000);
-      const data = (chartType === 'ALL' ? allData : chartType === 'AMM' ? ammData : clobData)
-        .find(d => d.timestamp === item.timestamp)!;
-      return {
-        time: timeSeconds as UTCTimestamp,
-        open: data.open,
-        high: data.high,
-        low: data.low,
-        close: data.close,
-      };
-    });
+    const ohlc = (chartType === 'ALL' ? allData : chartType === 'AMM' ? ammData : clobData).map((item) => ({
+      time: toTime(item),
+      open: item.open,
+      high: item.high,
+      low: item.low,
+      close: item.close,
+    }));
 
-    const volumeData1 = ammData.map((item) => {
-      const timeSeconds = Math.floor(new Date(item.timestamp).getTime() / 1000);
-      let value = 0;
-      if (chartType === 'ALL' || chartType === 'AMM') {
-        value = item.base_volume;
-      }
-      return {
-        time: timeSeconds as UTCTimestamp,
-        value,
-        color: '#26a69a',
-      };
-    });
-    const volumeData2 = ammData.map((item) => {
-      const timeSeconds = Math.floor(new Date(item.timestamp).getTime() / 1000);
-      let value = 0;
-      if (chartType === 'ALL' || chartType === 'CLOB') {
-        const clob = clobData.find(d => d.timestamp === item.timestamp)!;
-        value = clob.base_volume;
-      }
-      return {
-        time: timeSeconds as UTCTimestamp,
-        value,
-        color: '#ff0000',
-      };
-    });
+    const volumeByTimestamp = (data: MarketData[]) => new Map(data.map(d => [d.timestamp, d.base_volume]))
+    const ammVolume = volumeByTimestamp(chartType === 'CLOB' ? [] : ammData)
+    const clobVolume = volumeByTimestamp(chartType === 'AMM' ? [] : clobData)
+    const data: StackedBarsData[] = allData.map((item) => ({
+      time: toTime(item),
+      values: [ammVolume.get(item.timestamp) ?? 0, clobVolume.get(item.timestamp) ?? 0],
+    }));
 
     chartContainerRef.current.innerHTML = '';
 
@@ -239,10 +234,6 @@ function App() {
       priceScaleId: '',
       priceFormat: { type: 'volume' },
     });
-    const stackedDataSource1: StackedBarsData[] = volumeData1.map(d => ({ time: d.time, values: [d.value] }))
-    const stackedDataSource2: StackedBarsData[] = volumeData2.map(d => ({ time: d.time, values: [d.value] }))
-    const stackedData = stackedDataSource1.map(d => ({ time: d.time, values: [d.values[0], stackedDataSource2.find(d2 => d2.time === d.time)!.values[0]] }))
-    const data: (StackedBarsData)[] = stackedData;
     volumeSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.8, bottom: 0 },
     })
@@ -256,34 +247,11 @@ function App() {
   // 価格比較チャート用の新しいuseEffect
   const priceCompareChartRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!ammData.length || !clobData.length || !priceCompareChartRef.current) return
+    if (!allData.length || !priceCompareChartRef.current) return
 
-    // AMM価格データ
-    const ammPriceData = ammData.map((item) => {
-      const timeSeconds = Math.floor(new Date(item.timestamp).getTime() / 1000);
-      return {
-        time: timeSeconds as UTCTimestamp,
-        value: item.close,
-      };
-    });
-
-    // CLOB価格データ
-    const clobPriceData = clobData.map((item) => {
-      const timeSeconds = Math.floor(new Date(item.timestamp).getTime() / 1000);
-      return {
-        time: timeSeconds as UTCTimestamp,
-        value: item.close,
-      };
-    });
-
-    const volumeData = ammData.map((item) => {
-      const clob = clobData.find(d => d.timestamp === item.timestamp)!;
-      const timeSeconds = Math.floor(new Date(item.timestamp).getTime() / 1000);
-      return {
-        time: timeSeconds as UTCTimestamp,
-        value: item.base_volume + clob.base_volume,
-      };
-    });
+    const ammPriceData = ammData.map((item) => ({ time: toTime(item), value: item.close }));
+    const clobPriceData = clobData.map((item) => ({ time: toTime(item), value: item.close }));
+    const volumeData = allData.map((item) => ({ time: toTime(item), value: item.base_volume }));
 
     priceCompareChartRef.current.innerHTML = '';
 
@@ -342,7 +310,7 @@ function App() {
     return () => {
       priceCompareChart.remove();
     };
-  }, [ammData, clobData]);
+  }, [allData, ammData, clobData]);
 
   const handleSearch = () => {
     setSelectedPool(tempPool)
