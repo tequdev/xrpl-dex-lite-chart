@@ -72,6 +72,9 @@ const getAssetName = (AssetName: any, Asset: any) => {
   return 'XRP'
 }
 
+// Same order as the stacked volume bar values.
+const VOLUME_SERIES = [{ label: 'AMM Volume', color: '#2962FF' }, { label: 'CLOB Volume', color: '#E1575A' }]
+
 const toTime = (item: MarketData) => Math.floor(new Date(item.timestamp).getTime() / 1000) as UTCTimestamp
 
 function App() {
@@ -239,8 +242,36 @@ function App() {
     })
     volumeSeries.setData(data);
 
+    // Volume tooltip: keyed by the volume data (not the candles), so it also shows
+    // at times where the displayed AMM/CLOB series has volume but no candle.
+    const container = chartContainerRef.current
+    const tooltip = document.createElement('div')
+    tooltip.className = 'absolute z-10 hidden pointer-events-none rounded bg-white/90 px-2 py-1 text-xs text-left shadow whitespace-nowrap'
+    container.appendChild(tooltip)
+    const shown = [chartType !== 'CLOB', chartType !== 'AMM']
+    const volumeByTime = new Map(data.map((d) => [d.time as number, d.values]))
+    chart.subscribeCrosshairMove(({ time, point }) => {
+      const values = volumeByTime.get(time as number)
+      if (!values || !point) {
+        tooltip.style.display = 'none'
+        return
+      }
+      tooltip.innerHTML = VOLUME_SERIES.map(({ label, color }, i) => shown[i]
+        ? `<div><span style="color:${color}">■</span> ${label}: ${values[i].toLocaleString('en-US', { maximumFractionDigits: 6 })}</div>`
+        : '').join('')
+      tooltip.style.display = 'block'
+      // Flip to the other side of the cursor instead of covering the price/time axes.
+      const left = point.x + 16
+      const top = point.y + 16
+      const paneWidth = chart.timeScale().width()
+      const paneHeight = container.clientHeight - chart.timeScale().height()
+      tooltip.style.left = `${left + tooltip.offsetWidth > paneWidth ? point.x - 16 - tooltip.offsetWidth : left}px`
+      tooltip.style.top = `${top + tooltip.offsetHeight > paneHeight ? point.y - 16 - tooltip.offsetHeight : top}px`
+    })
+
     return () => {
       chart.remove();
+      tooltip.remove();
     };
   }, [allData, ammData, clobData, chartType])
 
@@ -365,10 +396,10 @@ function App() {
           ? (
             <div className="flex flex-col items-center gap-12">
               <div className="flex flex-col items-center">
-                <div ref={chartContainerRef} className="w-[1280px] h-[600px]" />
+                <div ref={chartContainerRef} className="relative w-[1280px] h-[600px]" />
                 <div className="w-[1280px] flex justify-end gap-6 mt-4 text-sm">
                   {
-                    [{ label: 'AMM Volume', color: '#2962FF' }, { label: 'CLOB Volume', color: '#E1575A' }].map(({ label, color }) => (
+                    VOLUME_SERIES.map(({ label, color }) => (
                       <div key={label} className="flex items-center gap-2">
                         <div className="w-4 h-4" style={{ backgroundColor: color }} />
                         <span>{label}</span>
