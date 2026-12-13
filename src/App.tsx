@@ -260,11 +260,13 @@ function App() {
         ? `<div><span style="color:${color}">■</span> ${label}: ${values[i].toLocaleString('en-US', { maximumFractionDigits: 6 })}</div>`
         : '').join('')
       tooltip.style.display = 'block'
-      // Flip to the other side of the cursor instead of overflowing the chart.
+      // Flip to the other side of the cursor instead of covering the price/time axes.
       const left = point.x + 16
       const top = point.y + 16
-      tooltip.style.left = `${left + tooltip.offsetWidth > container.clientWidth ? point.x - 16 - tooltip.offsetWidth : left}px`
-      tooltip.style.top = `${top + tooltip.offsetHeight > container.clientHeight ? point.y - 16 - tooltip.offsetHeight : top}px`
+      const paneWidth = chart.timeScale().width()
+      const paneHeight = container.clientHeight - chart.timeScale().height()
+      tooltip.style.left = `${left + tooltip.offsetWidth > paneWidth ? point.x - 16 - tooltip.offsetWidth : left}px`
+      tooltip.style.top = `${top + tooltip.offsetHeight > paneHeight ? point.y - 16 - tooltip.offsetHeight : top}px`
     })
 
     return () => {
